@@ -148,20 +148,26 @@ def main(argv: Optional[List[str]] = None) -> int:
     yaml_path = os.path.join(args.out, "della_mergekit.yml")
     dump_yaml(cfg, yaml_path)
 
+    mergekit_bin = args.mergekit_bin
+    if shutil.which(mergekit_bin) is None:
+        venv_candidate = os.path.join(os.path.dirname(sys.executable), os.path.basename(mergekit_bin))
+        if os.path.isfile(venv_candidate) and os.access(venv_candidate, os.X_OK):
+            mergekit_bin = venv_candidate
+
     cmd = build_command(
         yaml_path=yaml_path,
         out_dir=args.out,
         seed=args.seed,
         cuda=not args.no_cuda,
-        mergekit_bin=args.mergekit_bin,
+        mergekit_bin=mergekit_bin,
     )
     print("Command:", " ".join(cmd))
     if args.dry_run:
         return 0
 
-    if shutil.which(args.mergekit_bin) is None:
+    if shutil.which(mergekit_bin) is None and not (os.path.isfile(mergekit_bin) and os.access(mergekit_bin, os.X_OK)):
         raise FileNotFoundError(
-            f"'{args.mergekit_bin}' not found in PATH. Install arcee-ai/mergekit in the merging environment."
+            f"'{args.mergekit_bin}' not found in PATH or {os.path.dirname(sys.executable)}. Install arcee-ai/mergekit in the merging environment."
         )
 
     started = datetime.now(timezone.utc).isoformat()

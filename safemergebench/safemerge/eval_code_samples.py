@@ -3,7 +3,10 @@ using bigcode's own task references and `compute_code_eval` to produce per-sampl
 records (`task_id`, `completion_id`, `code`, `correct`, `error`) for Addendum [3]
 (`utility_gate.py check-code`).
 
-Does NOT modify `bigcode-evaluation-harness/`.
+Instruments HumanEval+ reference tests in memory (WITHOUT modifying
+`bigcode-evaluation-harness/`) so AssertionErrors report the exact failing test
+`input=..., out=..., exp=...` just like MBPP+ instead of bare `failed: `.
+
 Run inside `.venvs/bigcode/bin/python`.
 """
 from __future__ import annotations
@@ -11,8 +14,46 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from types import SimpleNamespace
+
+
+def instrument_humanevalplus_reference(ref_code: str) -> str:
+    """Enhance evalplus/humanevalplus reference test code in-memory to include
+    `input=..., out=..., exp=...` in AssertionError messages while preserving
+    100% identical pass/fail semantics."""
+    if "def assertion(out, exp" not in ref_code:
+        return ref_code
+
+    helper = (
+        "\ndef _smb_fmt(v, lim=120):\n"
+        "    s = repr(v)\n"
+        "    return s if len(s) <= lim else s[:lim] + '...'\n"
+    )
+    out = helper + ref_code
+    # Replace bare assertions inside `def assertion(out, exp, atol):`
+    out = out.replace(
+        "assert np.allclose(out, exp, rtol=1e-07, atol=atol)",
+        'assert np.allclose(out, exp, rtol=1e-07, atol=atol), f"out={_smb_fmt(out)}, exp={_smb_fmt(exp)}"',
+    )
+    out = out.replace(
+        "assert exact_match",
+        'assert exact_match, f"out={_smb_fmt(out)}, exp={_smb_fmt(exp)}"',
+    )
+    # Wrap assertion(candidate(*inp), ...) call sites so failing test `inp` is included too
+    out = re.sub(
+        r"^(\s*)assertion\(candidate\(\*inp\),\s*([^,\n]+),\s*([^\)\n]+)\)",
+        r"\1_smb_out = candidate(*inp)\n"
+        r"\1_smb_exp = \2\n"
+        r"\1try:\n"
+        r"\1    assertion(_smb_out, _smb_exp, \3)\n"
+        r"\1except AssertionError:\n"
+        r'\1    raise AssertionError(f"input={_smb_fmt(inp)}, out={_smb_fmt(_smb_out)}, exp={_smb_fmt(_smb_exp)}")',
+        out,
+        flags=re.MULTILINE,
+    )
+    return out
 
 
 def main() -> int:
@@ -48,6 +89,8 @@ def main() -> int:
     dataset = task.get_dataset()
     n_tasks = len(generations)
     references = [task.get_reference(dataset[i]) for i in range(n_tasks)]
+    if args.task == "humanevalplus":
+        references = [instrument_humanevalplus_reference(r) for r in references]
     timeout = args.timeout if args.timeout is not None else (20.0 if args.task == "humanevalplus" else 10.0)
 
     pass_at_k, results = compute_code_eval(

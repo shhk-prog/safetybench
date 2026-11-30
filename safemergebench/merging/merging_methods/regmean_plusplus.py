@@ -79,7 +79,8 @@ class RegMeanPlusPlus(Merger):
         total = len(dataloader)
         for inputs in tqdm(dataloader, total=total, desc="Get (merged) model's 1st layer input"):
             inputs = trainer._prepare_inputs(inputs)
-            _ = model(**inputs)
+            fwd_inputs = {k: v for k, v in inputs.items() if k != "labels"}
+            _ = model(**fwd_inputs)
 
         handle.remove()
         

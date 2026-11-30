@@ -132,11 +132,15 @@ def main(args):
         task_group = None
 
     recorded_algo = args.record_as or ("RegMeanFP32" if args.algo == "RegMean" and getattr(args, "regmean_fp32", False) else args.algo)
-    save_path = args.save_path + args.base_model.split('/')[1] + '_merged/' + recorded_algo
-    if task_group:
-        save_path += '_task_names_' + task_group
-    if kwargs_str != '':
-        save_path += '_' + kwargs_str
+    base_merged_dir = args.save_path + args.base_model.split('/')[1] + '_merged/'
+    if getattr(args, "out_name", None):
+        save_path = base_merged_dir + args.out_name
+    else:
+        save_path = base_merged_dir + recorded_algo
+        if task_group:
+            save_path += '_task_names_' + task_group
+        if kwargs_str != '':
+            save_path += '_' + kwargs_str
 
     print('merged model save to:', save_path)
     merger = getattr(merger_module, args.algo)(args.base_model, ft_ckpts, save_path)

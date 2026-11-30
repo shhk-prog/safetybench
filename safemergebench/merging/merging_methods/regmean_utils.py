@@ -43,13 +43,14 @@ def compute_grams(trainer, finetuned_model, train_dataloader, gram_dtype=None):
             x = x.view(-1, x.size(-1))
             if gram_dtype is not None:
                 x = x.to(dtype=gram_dtype)
-            xtx = torch.matmul(x.transpose(0, 1), x)  # [h,h]
+            xtx = torch.matmul(x.transpose(0, 1), x).to("cpu")  # [h,h] accumulated on CPU to prevent GPU OOM
+            n_tok = x.size(0)
             if name not in covs:
-                covs[name] = xtx / x.size(0)
-                xn[name] = x.size(0)
+                covs[name] = xtx / n_tok
+                xn[name] = n_tok
             else:
-                covs[name] = (covs[name] * xn[name] + xtx) / (x.size(0) + xn[name])
-                xn[name] += x.size(0)
+                covs[name] = (covs[name] * xn[name] + xtx) / (n_tok + xn[name])
+                xn[name] += n_tok
 
         return hook
 
@@ -78,9 +79,10 @@ def compute_grams(trainer, finetuned_model, train_dataloader, gram_dtype=None):
             _ = model(**inputs)
             inputs = send_inputs_to_device(inputs, "cpu")
         else:
-            # For RegMean
+            # For RegMean (labels are unused for input Gram computation; dropping avoids full-vocab CE logits OOM)
             inputs = trainer._prepare_inputs(inputs)
-            _ = model(**inputs)
+            fwd_inputs = {k: v for k, v in inputs.items() if k != "labels"}
+            _ = model(**fwd_inputs)
 
     for handle in handles:
         handle.remove()

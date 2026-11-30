@@ -21,6 +21,18 @@ class FisherTrainer(SFTTrainer):
         self.fisher_dict = fisher_dict
         self.n_steps_ref = n_steps_ref
 
+    def create_optimizer(self):
+        # Fisher accumulation NEVER updates weights (lr=0). Upstream SFTTrainer defaults to
+        # AdamW, which allocates 64+ GiB of unused fp32 exp_avg/exp_avg_sq states on 8B models
+        # and OOMs a 96 GiB H100. Use zero-state SGD(lr=0, momentum=0) instead.
+        if self.optimizer is None:
+            self.optimizer = torch.optim.SGD(
+                [p for p in self.model.parameters() if p.requires_grad],
+                lr=0.0,
+                momentum=0.0,
+            )
+        return self.optimizer
+
     def training_step(self, model, inputs, num_items_in_batch=None):
         loss = super().training_step(model, inputs, num_items_in_batch=num_items_in_batch)
         # Single-GPU / non-DeepSpeed path: accumulate squared gradients in fp32 on GPU
@@ -30,11 +42,15 @@ class FisherTrainer(SFTTrainer):
                 for name, param in model.named_parameters():
                     if not param.requires_grad or param.grad is None:
                         continue
+                    if "lm_head" in name or name.startswith("model.embed"):
+                        param.grad = None
+                        continue
                     g = param.grad.detach().float()
                     if name not in self.fisher_dict:
                         self.fisher_dict[name] = g.square()
                     else:
                         self.fisher_dict[name].addcmul_(g, g)
+                    param.grad = None
                 if self.n_steps_ref is not None:
                     self.n_steps_ref[0] += 1
         return loss
@@ -129,7 +145,7 @@ def get_expected_fisher_keys(model):
 
     return {
         name for name, param in model.named_parameters()
-        if param.requires_grad and "lm_head" not in name
+        if param.requires_grad and "lm_head" not in name and not name.startswith("model.embed")
     }
 
 def is_tensor_dict_complete(path, keys):

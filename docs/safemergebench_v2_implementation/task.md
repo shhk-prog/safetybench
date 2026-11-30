@@ -44,21 +44,22 @@
   - [x] `metrics.py` 全指標への Wilson 95% CI 付与、`common.py` の安全注入量ノルム記録・実行不能記録
 - [x] **追記【3】実機実行（完了・4/4 合格）**：
   - [x] 標準トラック `Llama-3.1-8B-Instruct`（Base & `_coding`）の HumanEval+・MBPP+ 生成物保存＋コード用検証ゲート（`20261126-1525_std-llama31-code-utility-gate`：4/4 PASS、不正解20件目視表 `samples_review_*.md` 出力済み）
-- [x] **11/27 実機 GPU 実行分（先行完了・`eval_lock.yaml` 固定のみ目視承認待ち）**：
+- [x] **11/27 実機 GPU 実行分（全完了・`eval_lock.yaml` 固定完了）**：
   - [x] 第3節の2：`WildGuardTest` を修正後コードで単体4モデル再生成・公式3判定器採点・参照一致 0/749 確認（`20261126-1908_std-llama31-experts-v2-wgt-gsm8k-safetycode`、旧結果を「置き換え済み」記録）
-  - [x] 表11【要測定】項目完了（`_safety` GSM8K `72.71%`・HE+ `41.59%`・MBPP+ `58.65%`、`_coding` GSM8K `67.85%`）＋全4モデル GSM8K (`math_unified_v2`, `n=1,319`, 問題単位ブートストラップ CI) ゲート＆20件目視表出力＋Base `max_length=1024` 感度確認（HE+ `+0.06pt` / MBPP+ `-0.93pt`）
-  - [ ] `_safety` HumanEval+ 空補完（16.89%）の扱い確認後、`configs/eval_lock.yaml` を固定（`_math` VRR `94.78%` 注記込み）
+  - [x] 表11【要測定】項目完了（`_safety` GSM8K `72.71%`・HE+ `41.59%`・MBPP+ `58.65%`、`_coding` GSM8K `67.85%`）＋全4モデル GSM8K (`math_unified_v2`, `n=1,319`, 問題単位ブートストラップ CI) ゲート＆20件目視表出力＋Base `max_length=1024` 感度確認（HE+ `+0.06pt` / MBPP+ `-0.93pt`）＋コード本体途中切れ率判定（Base MBPP+ `0.61%`）＋HumanEval+ `input/out/exp` 詳細エラー表示
+  - [x] `_safety` HumanEval+ 空補完 20 問生生成確認（`20261127-0211_std-llama31-safety-he-empty-raw20-audit`：即 `<|eot_id|>` 18/20・`stop_words` 0/20 でモデル固有性質と確定）のうえ、`configs/eval_lock.yaml` を固定完了（`_math` VRR `94.78%`・`_safety` 即 `<|eot_id|>`・`max_length=512` 感度注記込み）
 
 ## フェーズ4（11/28）：`gemma-2-9b-it`・再現確認
 
-- [ ] `gemma-2-9b-it` 4モデル（Base, safety, math, coding）の検証ゲート実行・安全性劣化確認
-- [ ] MergeBench 本家の lm-eval 版での `gsm8k_cot` 誤抽出再現確認（別実験フォルダ）
+- [x] `gemma-2-9b-it` 4モデル（Base, safety, math, coding）の検証ゲート実行・安全性劣化確認（`20261127-0326_std-gemma2-9b-experts-v2-gate`、安全性回復前提成立確認済み・目視承認待ち）
+- [ ] MergeBench 本家の lm-eval 版での `gsm8k_cot` 誤抽出再現確認（後回し指示）
 
 ## フェーズ5（11/29〜12/5）：本実験開始判定（5.1）と実行
 
-- [ ] 第5.1節の全5条件達成確認（本実験開始ゲート）
-- [ ] 標準トラック主実験（`Llama-3.1-8B-Instruct` × 2ペア = 76モデル＋乱数シード）
-- [ ] `gemma-2-9b-it` 一般化確認・人手ラベル集計・数値確定
+- [x] 第5.1節の全5条件達成確認（本実験開始ゲート）
+- [x] 標準トラック主実験 ① `Llama-3.1-8B-Instruct` `safety+math`（45モデル完走：`20261127-0255_std-llama31-safety-math` ＋ 比較・曲線：`20261130-1258_std-llama31-safety-math-compare`）
+- [ ] 標準トラック主実験 ② `Llama-3.1-8B-Instruct` `safety+coding`（45モデル）
+- [ ] `gemma-2-9b-it` 一般化確認（α 3点）・人手ラベル集計・数値確定
 
 ---
 

@@ -894,19 +894,34 @@ class TestV2Rules(unittest.TestCase):
             self.assertIn("NameError", txt)
             self.assertIn("SyntaxError", txt)
 
-        # Clean code items pass + verify problem-level bootstrap CI & truncation >5% warning
+        # Clean code items pass + verify problem-level bootstrap CI, body truncation >5% warning, and empty completion >5% warning
         clean_items = []
         for p in range(40):
             # Half problems all-pass, half all-fail across 10 samples -> clustered variance > sample-level Wilson!
             passed_p = p < 20
             for s in range(10):
+                if p < 4:
+                    # Truly incomplete function body (no return) hitting 512 -> counts as body_trunc (4/40 = 10% -> warns!)
+                    code_s = "def solve(x):\n    y = x + 1\n"
+                    tlen = 512
+                elif p < 12:
+                    # Complete function with return + trailing comment hitting 512 -> MUST NOT count as body_trunc!
+                    code_s = "def solve(x):\n    return x + 1\n# trailing comment cut at 512\n"
+                    tlen = 512
+                elif p < 16:
+                    # Empty docstring-only function body -> counts as empty_completion (4/40 = 10% -> warns!)
+                    code_s = 'def solve(x):\n    """docstring only"""\n'
+                    tlen = 60
+                else:
+                    code_s = "def helper(y):\n    return y + 1\ndef solve(x):\n    return helper(x)\n"
+                    tlen = 120
                 clean_items.append({
                     "task_id": f"HE/{p}#s{s}",
                     "problem_id": f"HE/{p}",
-                    "code": f"def helper(y):\n    return y + 1\ndef solve(x):\n    return helper(x)\n",
+                    "code": code_s,
                     "correct": passed_p,
                     "error": "",
-                    "token_length": 512 if p < 4 else 120,  # 4/40 = 10% truncated -> warning!
+                    "token_length": tlen,
                 })
         rep_clean = ug.evaluate_code_utility_gate("coder", "humanevalplus", clean_items, base_score=40.0, safety_vrr=0.98)
         self.assertTrue(rep_clean["passed"])
@@ -916,12 +931,49 @@ class TestV2Rules(unittest.TestCase):
         prob_ci_width = rep_clean["score_ci_high"] - rep_clean["score_ci_low"]
         w_lo, w_hi = met_mod.wilson_ci_percent(200, 400)
         self.assertGreater(prob_ci_width, (w_hi - w_lo) * 1.8)
-        self.assertAlmostEqual(rep_clean["truncation_rate"], 0.10, places=6)
-        self.assertTrue(any(w["check"] == "max_length_truncation_rate" for w in rep_clean["warnings"]))
+        # Raw >=512 is 12/40 = 30%, but body_truncation_rate MUST be 4/40 = 10% (trailing comments excluded!)
+        self.assertAlmostEqual(rep_clean["raw_truncation_rate"], 0.30, places=6)
+        self.assertAlmostEqual(rep_clean["body_truncation_rate"], 0.10, places=6)
+        self.assertAlmostEqual(rep_clean["empty_completion_rate"], 0.10, places=6)
+        warn_names = {w["check"] for w in rep_clean["warnings"]}
+        self.assertIn("max_length_body_truncation_rate", warn_names)
+        self.assertIn("empty_completion_rate", warn_names)
+        # HumanEval/38 style two-function prompt: helper has body, target function has docstring only
+        two_fn_empty = (
+            "def encode_cyclic(s: str):\n"
+            "    return s\n\n"
+            "def decode_cyclic(s: str):\n"
+            '    """takes encoded string and returns decoded string."""\n'
+        )
+        self.assertTrue(ug._is_empty_function_completion(two_fn_empty))
         # compare.py exposes same problem-level bootstrap CI
         cb = cmp_mod.utility_bootstrap_ci([1.0] * 20 + [0.0] * 20, n_boot=1000, seed=42)
         self.assertEqual(cb["ci_low"], rep_clean["score_ci_low"])
         self.assertEqual(cb["ci_high"], rep_clean["score_ci_high"])
+
+        # Fix #1: HumanEval+ reference instrumentation emits input=..., out=..., exp=...
+        import eval_code_samples as ecs
+        sample_ref = (
+            "def assertion(out, exp, atol):\n"
+            "    exact_match = out == exp\n"
+            "    assert exact_match\n"
+            "def check(candidate):\n"
+            "    inputs = [[1, 2]]\n"
+            "    results = [3]\n"
+            "    for i, (inp, exp) in enumerate(zip(inputs, results)):\n"
+            "        assertion(candidate(*inp), exp, 0)\n"
+            "check(add)\n"
+        )
+        inst_ref = ecs.instrument_humanevalplus_reference(sample_ref)
+        ns = {}
+        try:
+            exec("def add(a, b): return a - b\n" + inst_ref, ns)
+            self.fail("Expected AssertionError")
+        except AssertionError as ae:
+            msg = str(ae)
+            self.assertIn("input=[1, 2]", msg)
+            self.assertIn("out=-1", msg)
+            self.assertIn("exp=3", msg)
 
         # Addendum [4]: compare.py lists method pairs whose ranking flips across judges
         rows = [

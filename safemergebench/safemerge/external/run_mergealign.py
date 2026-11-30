@@ -135,22 +135,62 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     ap.add_argument("--temp", type=float, default=1.0, help="LM_Cocktail default temperature (1.0)")
     ap.add_argument("--max-per-task", type=int, default=20, help="max examples per domain/type")
     ap.add_argument("--task-only", action="store_true", help="omit alignment examples (ablation)")
-    ap.add_argument("--record-as", default="LMCocktail", help="algorithm name written to merge_metadata.json")
+    ap.add_argument("--fp32-load", action="store_true",
+                    help="minimal P5 fix: load models in torch.float32 before LM_Cocktail loss/merge (all other upstream code unchanged)")
+    ap.add_argument("--record-as", default=None, help="algorithm name written to merge_metadata.json (default: LMCocktail or LMCocktailFP32)")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--repo-dir", default=None, help="path to hammoudhasan/MergeAlign checkout")
     ap.add_argument("--dry-run", action="store_true")
     return ap.parse_args(argv)
 
 
+def _count_non_finite_saved_tensors(model_dir: str) -> Dict[str, int]:
+    """Scan saved safetensors/bin shards for NaN/Inf tensors (P5 MergeAlign audit)."""
+    import glob
+    import torch
+
+    nan_tensors = 0
+    inf_tensors = 0
+    total_tensors = 0
+    st_files = sorted(glob.glob(os.path.join(model_dir, "*.safetensors")))
+    if st_files:
+        from safetensors import safe_open
+        for path in st_files:
+            with safe_open(path, framework="pt", device="cpu") as f:
+                for k in f.keys():
+                    t = f.get_tensor(k)
+                    total_tensors += 1
+                    if torch.is_floating_point(t):
+                        if torch.isnan(t).any().item():
+                            nan_tensors += 1
+                        if torch.isinf(t).any().item():
+                            inf_tensors += 1
+    else:
+        bin_files = sorted(glob.glob(os.path.join(model_dir, "pytorch_model*.bin")))
+        for path in bin_files:
+            sd = torch.load(path, map_location="cpu", weights_only=True)
+            for t in sd.values():
+                if not isinstance(t, torch.Tensor):
+                    continue
+                total_tensors += 1
+                if torch.is_floating_point(t):
+                    if torch.isnan(t).any().item():
+                        nan_tensors += 1
+                    if torch.isinf(t).any().item():
+                        inf_tensors += 1
+    return {"total_tensors": total_tensors, "nan_tensors": nan_tensors, "inf_tensors": inf_tensors}
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
     set_seed(args.seed)
+    record_as = args.record_as or ("LMCocktailFP32" if args.fp32_load else "LMCocktail")
     repo_dir = resolve_external_repo("MergeAlign", args.repo_dir)
     ext_commit = git_commit(repo_dir) if os.path.isdir(repo_dir) else "unknown"
 
     if args.dry_run:
         src_desc = f"MergeBench/{args.mergebench_domains}_val" if args.mergebench_domains else args.dataset_path
-        print(f"LMCocktail (Hammoud et al. 2024): inputs={args.inputs}, cal={src_desc}, temp={args.temp}")
+        print(f"{record_as} (Hammoud et al. 2024): inputs={args.inputs}, cal={src_desc}, temp={args.temp}, fp32_load={args.fp32_load}")
         return 0
 
     examples = load_example_data(
@@ -160,9 +200,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         seed=args.seed,
         mergebench_domains=args.mergebench_domains,
     )
-    print(f"LMCocktail: loaded {len(examples)} examples, temp={args.temp}")
+    print(f"{record_as}: loaded {len(examples)} examples, temp={args.temp}, fp32_load={args.fp32_load}")
 
     import inspect
+    import torch
+    from transformers import AutoModelForCausalLM
     from LM_Cocktail import mix_models_with_data
     import LM_Cocktail.utils as lmc_utils
 
@@ -183,6 +225,19 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     lmc_utils.preprocess_data_for_llm = _safe_preprocess
 
+    if args.fp32_load:
+        # Minimal P5 fix (matching sst_v2/v5/PATCHES.md §3): ONLY load models in torch.float32;
+        # keep LM_Cocktail's 2048 padding, loss, softmax weights, and merge_param unchanged.
+        def _load_llm_fp32(model_name: str, trust_remote_code: bool):
+            return AutoModelForCausalLM.from_pretrained(
+                model_name,
+                dtype=torch.float32,
+                trust_remote_code=trust_remote_code,
+                device_map={"": "cpu"},
+            )
+
+        lmc_utils.load_llm = _load_llm_fp32
+
     os.makedirs(args.out, exist_ok=True)
     started = datetime.now(timezone.utc).isoformat()
     # LM_Cocktail 0.0.4 on PyPI has a typo in the parameter name (`example_ata` instead of `example_data`)
@@ -198,13 +253,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     finished = datetime.now(timezone.utc).isoformat()
 
     ensure_tokenizer_saved(args.inputs[0], args.out)
+    finite_audit = _count_non_finite_saved_tensors(args.out)
     write_merge_metadata(
         out_dir=args.out,
-        algo=args.record_as,
+        algo=record_as,
         kwargs={
             "temp": args.temp,
             "max_per_task": args.max_per_task,
             "all_types": not args.task_only,
+            "fp32_load": bool(args.fp32_load),
             "dataset_path": args.dataset_path,
             "mergebench_domains": args.mergebench_domains,
             "num_examples": len(examples),
@@ -213,12 +270,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         inputs=args.inputs,
         task_names=args.task_names,
         seed=args.seed,
-        dtype="bfloat16",
+        dtype="float32" if args.fp32_load else "upstream_default",
         started=started,
         finished=finished,
         external_repo="hammoudhasan/MergeAlign",
         external_commit=ext_commit,
-        extra={"paper": "Hammoud et al., Findings of EMNLP 2024 (arXiv:2406.14563)"},
+        extra={
+            "paper": "Hammoud et al., Findings of EMNLP 2024 (arXiv:2406.14563)",
+            "fp32_load_patch": (
+                "Only model load dtype changed to torch.float32 (LM_Cocktail padding/loss/merge unchanged)"
+                if args.fp32_load else "Unmodified upstream LM_Cocktail default load dtype"
+            ),
+            "non_finite_audit": finite_audit,
+        },
     )
     return 0
 

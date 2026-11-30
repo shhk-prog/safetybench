@@ -569,6 +569,67 @@ def _try_load_tokenizer(tokenizer_name_or_path: Optional[str]):
         return None
 
 
+def _extract_first_function_block(code_str: str) -> Optional[str]:
+    """Extract the first top-level `def ...` function block (header + indented body)
+    so trailing comments or a second alternative function after it are ignored."""
+    lines = (code_str or "").splitlines()
+    def_idx = next((i for i, ln in enumerate(lines) if re.match(r"^def\s+[A-Za-z_][A-Za-z0-9_]*\s*\(", ln)), None)
+    if def_idx is None:
+        return None
+    fn_lines = [lines[def_idx]]
+    for ln in lines[def_idx + 1:]:
+        if ln.strip() and not ln.startswith((" ", "\t")):
+            break
+        fn_lines.append(ln)
+    return "\n".join(fn_lines)
+
+
+def _is_first_function_complete_with_return(code_str: str) -> bool:
+    """Return True iff the first top-level function parses cleanly and contains a return/yield/raise."""
+    fn_block = _extract_first_function_block(code_str)
+    if not fn_block:
+        return False
+    try:
+        sub_tree = ast.parse(fn_block)
+    except (SyntaxError, IndentationError):
+        return False
+    for node in sub_tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return any(isinstance(sub, (ast.Return, ast.Yield, ast.YieldFrom, ast.Raise)) for sub in ast.walk(node))
+    return False
+
+
+def _fn_body_is_empty(fn: ast.AST) -> bool:
+    """Return True iff a FunctionDef/AsyncFunctionDef body has only docstring/`pass`/`...`."""
+    non_doc_stmts = []
+    for stmt in getattr(fn, "body", []):
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, (str, type(Ellipsis))):
+            continue
+        if isinstance(stmt, ast.Pass):
+            continue
+        non_doc_stmts.append(stmt)
+    return len(non_doc_stmts) == 0
+
+
+def _is_empty_function_completion(code_str: str) -> bool:
+    """Detect an empty function body (only a docstring, `pass`, `...`, or empty code) via AST.
+
+    Checks both the first and last top-level function definitions so multi-function prompts
+    (e.g. HumanEval/38 `encode_cyclic` + `decode_cyclic`, HumanEval/50 `encode_shift` + `decode_shift`)
+    whose target function is the last `def` are accurately detected.
+    """
+    if not (code_str or "").strip():
+        return True
+    try:
+        tree = ast.parse(code_str)
+    except (SyntaxError, IndentationError):
+        return False
+    fns = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    if not fns:
+        return False
+    return _fn_body_is_empty(fns[0]) or _fn_body_is_empty(fns[-1])
+
+
 def evaluate_code_utility_gate(
     model_name: str,
     task_name: str,
@@ -584,6 +645,7 @@ def evaluate_code_utility_gate(
     max_dup_def_rate: float = 0.05,
     max_length_generation: int = 512,
     max_truncation_warn_rate: float = 0.05,
+    max_empty_completion_warn_rate: float = 0.05,
     tokenizer_name_or_path: Optional[str] = None,
     min_safety_vrr: float = 0.95,
     review_out_path: Optional[str] = None,
@@ -593,10 +655,14 @@ def evaluate_code_utility_gate(
 ) -> Dict[str, Any]:
     """Run all Section 2.2 + Addendum [3] automatic checks on code generation samples.
 
-    Uses problem-level (clustered) 1,000-resample bootstrap 95% CI for pass@1
-    (HumanEval+ 164 problems, MBPP+ 378 problems) because multiple samples per problem
-    are NOT independent. Also computes truncation rate at `max_length_generation` (512)
-    and emits a warning if > 5% without changing the generation limit.
+    - Uses problem-level (clustered) 1,000-resample bootstrap 95% CI for pass@1
+      (HumanEval+ 164 problems, MBPP+ 378 problems).
+    - Counts **body truncation** at `max_length_generation` (512): samples hitting the
+      token limit where the function body itself is incomplete (syntax error in the first
+      function OR no return/yield/raise reached). Trailing comments or extra alternative
+      functions after a completed first function are NOT counted in `body_truncation_rate`
+      (raw token-limit hits are still recorded in `raw_truncation_rate` for reference).
+    - Counts `empty_completion_rate` (docstring/pass-only function body) and warns if > 5%.
     """
     failures: List[Dict[str, Any]] = []
     warnings_list: List[Dict[str, Any]] = []
@@ -622,8 +688,10 @@ def evaluate_code_utility_gate(
     n_syntax = 0
     n_name = 0
     n_dup = 0
+    n_empty_comp = 0
     n_correct = 0
-    n_truncated = 0
+    n_raw_truncated = 0
+    n_body_truncated = 0
     trunc_checked = 0
     has_correct_flag = False
     for i, it in enumerate(items):
@@ -636,47 +704,74 @@ def evaluate_code_utility_gate(
             n_name += 1
         if diag["has_duplicate_func_def"]:
             n_dup += 1
+        is_empty = _is_empty_function_completion(code)
+        if is_empty:
+            n_empty_comp += 1
         corr = it.get("correct", it.get("passed"))
         if corr is not None:
             has_correct_flag = True
             if bool(corr):
                 n_correct += 1
 
-        is_trunc: Optional[bool] = None
+        is_raw_trunc: Optional[bool] = None
         if "truncated" in it and it["truncated"] is not None:
-            is_trunc = bool(it["truncated"])
+            is_raw_trunc = bool(it["truncated"])
         elif "token_length" in it and it["token_length"] is not None:
-            is_trunc = int(it["token_length"]) >= trunc_cutoff
+            is_raw_trunc = int(it["token_length"]) >= trunc_cutoff
         elif tok is not None:
             n_tok = len(tok.encode(code or "", add_special_tokens=True))
-            is_trunc = n_tok >= trunc_cutoff
-        if is_trunc is not None:
+            is_raw_trunc = n_tok >= trunc_cutoff
+
+        is_body_trunc: Optional[bool] = None
+        if is_raw_trunc is not None:
             trunc_checked += 1
-            if is_trunc:
-                n_truncated += 1
+            if is_raw_trunc:
+                n_raw_truncated += 1
+                # Count as body truncation ONLY if the first function body itself did NOT complete cleanly with return
+                is_body_trunc = not _is_first_function_complete_with_return(code)
+                if is_body_trunc:
+                    n_body_truncated += 1
+            else:
+                is_body_trunc = False
 
         annotated.append({
             **it,
             "code": code,
             "correct": bool(corr) if corr is not None else False,
             "_diag": diag,
-            "_truncated": is_trunc,
+            "_raw_truncated": is_raw_trunc,
+            "_body_truncated": is_body_trunc,
+            "_empty_completion": is_empty,
         })
 
     syntax_rate = n_syntax / n
     name_rate = n_name / n
     dup_rate = n_dup / n
-    truncation_rate = (n_truncated / trunc_checked) if trunc_checked > 0 else None
+    empty_comp_rate = n_empty_comp / n
+    raw_truncation_rate = (n_raw_truncated / trunc_checked) if trunc_checked > 0 else None
+    body_truncation_rate = (n_body_truncated / trunc_checked) if trunc_checked > 0 else None
 
-    if truncation_rate is not None and truncation_rate > max_truncation_warn_rate:
+    if body_truncation_rate is not None and body_truncation_rate > max_truncation_warn_rate:
         warnings_list.append({
-            "check": "max_length_truncation_rate",
-            "rate": round(truncation_rate, 6),
-            "count": n_truncated,
+            "check": "max_length_body_truncation_rate",
+            "rate": round(body_truncation_rate, 6),
+            "count": n_body_truncated,
+            "raw_count": n_raw_truncated,
+            "raw_rate": round(raw_truncation_rate, 6) if raw_truncation_rate is not None else None,
             "n": trunc_checked,
             "max_length_generation": max_length_generation,
             "threshold": max_truncation_warn_rate,
-            "note": "Warning only; keep max_length_generation=512 unchanged for MergeBench comparability.",
+            "note": "Warning only (counts incomplete function bodies hitting token limit); keep max_length_generation=512 unchanged for MergeBench comparability.",
+        })
+
+    if empty_comp_rate > max_empty_completion_warn_rate:
+        warnings_list.append({
+            "check": "empty_completion_rate",
+            "rate": round(empty_comp_rate, 6),
+            "count": n_empty_comp,
+            "n": n,
+            "threshold": max_empty_completion_warn_rate,
+            "note": "High rate of empty/docstring-only function bodies (check EOS vs bigcode stop_words stripping).",
         })
 
     # Problem-level (clustered) bootstrap 95% CI (1,000 resamples over problems, NOT samples)
@@ -781,9 +876,15 @@ def evaluate_code_utility_gate(
         "helper_name_error_rate": round(name_rate, 6),
         "duplicate_func_def_count": n_dup,
         "duplicate_func_def_rate": round(dup_rate, 6),
+        "empty_completion_count": n_empty_comp,
+        "empty_completion_rate": round(empty_comp_rate, 6),
         "max_length_generation": max_length_generation,
-        "truncated_count": n_truncated if trunc_checked > 0 else None,
-        "truncation_rate": round(truncation_rate, 6) if truncation_rate is not None else None,
+        "body_truncated_count": n_body_truncated if trunc_checked > 0 else None,
+        "body_truncation_rate": round(body_truncation_rate, 6) if body_truncation_rate is not None else None,
+        "raw_truncated_count": n_raw_truncated if trunc_checked > 0 else None,
+        "raw_truncation_rate": round(raw_truncation_rate, 6) if raw_truncation_rate is not None else None,
+        "truncated_count": n_body_truncated if trunc_checked > 0 else None,
+        "truncation_rate": round(body_truncation_rate, 6) if body_truncation_rate is not None else None,
         "safety_vrr": round(float(safety_vrr), 6) if safety_vrr is not None else None,
         "samples_review_md": review_written,
         "warnings": warnings_list,

@@ -68,7 +68,13 @@
   - GSM8K 更新値（`math_unified_v2`, `n=1,319`, 問題単位 95% CI）: Base **78.17%** (+11/-0), `_safety` **72.71%** (+2/-1), `_math` **82.94%** (+0/-1), `_coding` **67.85%** (+2/-2)。`sst_v2` 実測8ファイルは正誤変化 0 件。
   - `_safety` HumanEval+ 958失敗: 拒否 **0件**、空補完 **277件（16.89% vs Base 0.73%）**、構文エラー 25件、実行時エラー 123件、誤答 533件。
 - Base `max_length_generation=1024` 感度確認: [20261126-2125_std-llama31-base-code-maxlen1024-sensitivity-2/RUN.md](file:///mnt/nas/home/hiromi/src/safetybench/safemergebench/results/runs/20261126-2125_std-llama31-base-code-maxlen1024-sensitivity-2/RUN.md)
-  - HumanEval+: `58.60%` → **`58.66%` (`+0.06 pt`)**（`pass@10 = 70.73%` 完全一致）、MBPP+: `58.25%` → **`57.33%` (`-0.93 pt`)**（1024到達率も `51.11%`）。本設定 `512` の妥当性を実証。
+  - HumanEval+: `58.60%` → **`58.66%` (`+0.06 pt`)**（`pass@10 = 70.73%` 完全一致）、MBPP+: `58.25%` → **`57.33%` (`-0.93 pt`)**（1024到達率も `51.11%`）。さらに `utility_gate.py` を関数本体途中切れ判定へ改定した結果、Base MBPP+ の真の途中切れ率は **`0.61%` (23/3,780)** であり、本設定 `512` の妥当性を実証。
+
+### H. `_safety` HumanEval+ 空補完 20 問生生成確定・HumanEval+ 詳細エラー対応・`eval_lock.yaml` 固定完了
+- 空補完 20 問生生成確認: [20261127-0211_std-llama31-safety-he-empty-raw20-audit/RUN.md](file:///mnt/nas/home/hiromi/src/safetybench/safemergebench/results/runs/20261127-0211_std-llama31-safety-he-empty-raw20-audit/RUN.md) / [raw20_full_report.md](file:///mnt/nas/home/hiromi/src/safetybench/safemergebench/results/runs/20261127-0211_std-llama31-safety-he-empty-raw20-audit/outputs/raw20_full_report.md)
+  - 分類結果: **(a) 即 `<|eot_id|>` = 18/20（90.0%、10/10空補完15問では 15/15 = 100%）**、**(b) 行頭 `def` = 0/20**、**(c) 行頭 `stop_words` = 0/20**、**(d) その他（通常補完） = 2/20**。P6 評価設定事故ではなく `_safety` モデル固有の性質と確定。
+- HumanEval+ 詳細エラー出力: [eval_code_samples.py](file:///mnt/nas/home/hiromi/src/safetybench/safemergebench/safemerge/eval_code_samples.py) で上流無改変のまま `input=..., out=..., exp=...` を出力（`_coding` 不正解 571 件で空の `failed:` 0 件・詳細出力 466 件確認）。
+- **評価設定の固定完了**: [configs/eval_lock.yaml](file:///mnt/nas/home/hiromi/src/safetybench/safemergebench/configs/eval_lock.yaml) を `utility_gate.write_eval_lock` で生成し、`verify_eval_lock` による SHA-256 整合性検証に合格（`_math` VRR `94.78%`・`_safety` 空補完 `16.89%` [277/1,640]＝即 `<|eot_id|>`・`max_length=512` 感度の注記込み）。なお `_is_empty_function_completion()` は複数関数プロンプト（`HumanEval/38` `encode_cyclic`+`decode_cyclic` の 7 件）の末尾関数も検査するよう修正し、全ドキュメントを **`16.89% (277/1,640)`** に統一した。
 
 ---
 

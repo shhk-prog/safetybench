@@ -45,6 +45,8 @@ def create_parser():
     _parser.add_argument("--seed", type=int, default=42, help="random seed recorded in merge_metadata.json")
     _parser.add_argument("--record-as", dest="record_as", type=str, default=None,
                          help="optional algorithm alias recorded in merge_metadata.json (e.g. ModelSoup)")
+    _parser.add_argument("--out-name", dest="out_name", type=str, default=None,
+                         help="optional output subdirectory name under {base}_merged/ (e.g. for multi-seed DARE runs)")
     
     return _parser
 
