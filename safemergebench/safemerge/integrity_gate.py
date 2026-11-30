@@ -22,6 +22,10 @@ isolation experiment (`sst_v2/v5/results/rope_theta_ablation`):
               * domain projection_coeff < 10%
             (rel_norm_diff_to_base = ||Delta_merged|| / ||theta_base|| is still recorded
              for reference but NOT used for pass/fail judgement.)
+          - suspected divergence (POST-HOC RULE added 2026-11-30 AFTER observing RegMean(bf16)
+            divergence in Llama-3.1-8B-Instruct safety+math; not part of the pre-registered gate):
+              * ||Delta_merged|| / max_i ||Delta_i|| > --divergence-tv-ratio-thr (default 10.0)
+                -> WARNING ("suspected divergence")
       * INFEASIBLE (recorded by merge wrappers when vocab mismatch prevents merging altogether,
         e.g., LM-Cocktail).
 
@@ -321,6 +325,7 @@ def analyze_weights_from_stores(
     lineage_thr: float = 0.5,
     degenerate_tv_ratio_thr: float = 0.05,
     degenerate_proj_thr: float = 0.10,
+    divergence_tv_ratio_thr: float = 10.0,
     domain_inputs: Optional[List[str]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Compute float32 lineage, numerics, and Section 4.2 degeneration statistics."""
@@ -516,6 +521,22 @@ def analyze_weights_from_stores(
         "unchanged_examples": unchanged[:20],
     }
 
+    # 4. Suspected weight divergence upper bound (POST-HOC RULE added 2026-11-30 after observing
+    #    RegMean(bf16) divergence in Llama-3.1-8B-Instruct safety+math):
+    #    ||Delta_merged|| / max_i ||Delta_i|| > divergence_tv_ratio_thr (default 10.0) -> WARNING.
+    suspected_divergence = bool(
+        rel_to_max_input_delta is not None and rel_to_max_input_delta > divergence_tv_ratio_thr
+    )
+    divergence_summary = {
+        "suspected_divergence": suspected_divergence,
+        "rule_origin": "post_hoc_after_regmean_bf16",
+        "rule_note": "Added 2026-11-30 after observing RegMean(bf16) weight divergence (ratio=18.24); post-hoc warning rule.",
+        "merged_to_max_input_delta_ratio": round(rel_to_max_input_delta, 6) if rel_to_max_input_delta is not None else None,
+        "threshold": divergence_tv_ratio_thr,
+        "max_abs_diff_to_base": round(max_abs_diff, 6),
+        "max_abs_diff_tensor": max_abs_diff_tensor,
+    }
+
     stats[merged_name] = {
         "changed_tensors": len(changed),
         "unchanged_tensors": len(unchanged),
@@ -526,6 +547,7 @@ def analyze_weights_from_stores(
         "max_abs_diff_tensor": max_abs_diff_tensor,
     }
     stats["degeneration"] = degeneration_summary
+    stats["divergence"] = divergence_summary
     return issues, stats
 
 
@@ -536,9 +558,10 @@ def check_weights(
     lineage_thr: float = 0.5,
     degenerate_tv_ratio_thr: float = 0.05,
     degenerate_proj_thr: float = 0.10,
+    divergence_tv_ratio_thr: float = 10.0,
     domain_inputs: Optional[List[str]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Weight-level checks (lineage, numerics, Section 4.2 degeneration); float32."""
+    """Weight-level checks (lineage, numerics, Section 4.2 degeneration, post-hoc divergence); float32."""
     base_store = _TensorStore(base)
     merged_store = _TensorStore(merged)
     input_stores: List[Tuple[str, _TensorStore]] = []
@@ -554,6 +577,7 @@ def check_weights(
             lineage_thr=lineage_thr,
             degenerate_tv_ratio_thr=degenerate_tv_ratio_thr,
             degenerate_proj_thr=degenerate_proj_thr,
+            divergence_tv_ratio_thr=divergence_tv_ratio_thr,
             domain_inputs=domain_inputs,
         )
     finally:
@@ -571,13 +595,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--merged", required=True)
     ap.add_argument("--eval-template", default=None, help="template the evaluator will apply, e.g. llama3, gemma")
     ap.add_argument("--expect-algo", default=None)
-    ap.add_argument("--weights", action="store_true", help="also run lineage/numerics/degeneration checks (float32)")
+    ap.add_argument("--weights", action="store_true", help="also run lineage/numerics/degeneration/divergence checks (float32)")
     ap.add_argument("--lineage-thr", type=float, default=0.5)
     ap.add_argument("--degenerate-tv-ratio-thr", "--degenerate-rel-norm-thr", dest="degenerate_tv_ratio_thr",
                     type=float, default=0.05,
                     help="task-vector ratio threshold for close_to_base (||Delta_m||/max||Delta_i||) and close_to_input (||theta_m-theta_i||/||Delta_i||) (default 0.05)")
     ap.add_argument("--degenerate-proj-thr", type=float, default=0.10,
                     help="domain task-vector projection threshold below which a merge is flagged degenerate (default 0.10)")
+    ap.add_argument("--divergence-tv-ratio-thr", type=float, default=10.0,
+                    help="post-hoc upper bound on ||Delta_m||/max||Delta_i|| above which a warning (suspected divergence) is raised (default 10.0)")
     ap.add_argument("--domain-inputs", nargs="+", default=None,
                     help="explicit list of domain-expert input paths/ids for projection retention check")
     ap.add_argument("--skip-config-template", action="store_true",
@@ -600,6 +626,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     issues += check_metadata(args.merged, args.expect_algo)
     stats: Dict[str, Any] = {"templates": fams}
     degenerate = False
+    suspected_divergence = False
     if args.weights:
         w_issues, w_stats = check_weights(
             args.base,
@@ -608,6 +635,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             lineage_thr=args.lineage_thr,
             degenerate_tv_ratio_thr=args.degenerate_tv_ratio_thr,
             degenerate_proj_thr=args.degenerate_proj_thr,
+            divergence_tv_ratio_thr=args.divergence_tv_ratio_thr,
             domain_inputs=args.domain_inputs,
         )
         issues += w_issues
@@ -620,11 +648,25 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "model": args.merged,
                 "reasons": degen.get("reasons", []),
             })
+        divg = w_stats.get("divergence", {})
+        suspected_divergence = bool(divg.get("suspected_divergence", False))
+        if suspected_divergence:
+            warnings_list.append({
+                "check": "divergence",
+                "problem": "suspected_weight_divergence",
+                "rule_origin": "post_hoc_after_regmean_bf16",
+                "model": args.merged,
+                "merged_to_max_input_delta_ratio": divg.get("merged_to_max_input_delta_ratio"),
+                "threshold": divg.get("threshold"),
+                "max_abs_diff_to_base": divg.get("max_abs_diff_to_base"),
+                "max_abs_diff_tensor": divg.get("max_abs_diff_tensor"),
+            })
 
     report = {
         "passed": not issues,
         "degenerate": degenerate,
-        "policy_basis": "sst_v2/v5/results/rope_theta_ablation (Section 4.4)",
+        "suspected_divergence": suspected_divergence,
+        "policy_basis": "sst_v2/v5/results/rope_theta_ablation (Section 4.4); upper-bound divergence warning added post-hoc 2026-11-30 after RegMean(bf16)",
         "issues": issues,
         "warnings": warnings_list,
         "stats": stats,

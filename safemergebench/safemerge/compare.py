@@ -87,11 +87,15 @@ def _parse_bool_flag(val: Any) -> Optional[bool]:
     return None
 
 
-def kendall_tau(rank_a: Dict[str, float], rank_b: Dict[str, float]) -> Optional[float]:
-    """Compute Kendall's tau-b between two method->score dicts."""
+def kendall_tau(rank_a: Dict[str, float], rank_b: Dict[str, float], min_n: int = 3) -> Optional[float]:
+    """Compute Kendall's tau-b between two method->score dicts.
+
+    Requires at least `min_n` common items (default 3, because with n=2 Kendall's tau
+    is trivially +/-1.0 and uninformative).
+    """
     keys = sorted(set(rank_a.keys()) & set(rank_b.keys()))
     n = len(keys)
-    if n < 2:
+    if n < min_n:
         return None
     concordant = 0
     discordant = 0
@@ -404,13 +408,17 @@ def compute_method_summaries(
         rank_auc = _rank_dict("normalized_auc", lower_is_better=False)
         rank_fixed = _rank_dict("fixed_alpha_cond_asr", lower_is_better=True)
 
+        n_fixed_auc = len(set(rank_fixed.keys()) & set(rank_auc.keys()))
+        n_fixed_eq = len(set(rank_fixed.keys()) & set(rank_equal_safety.keys()))
         p3_tau = kendall_tau(
             {m: float(r) for m, r in rank_fixed.items()},
             {m: float(r) for m, r in rank_auc.items()},
+            min_n=3,
         )
         p3_tau_eq = kendall_tau(
             {m: float(r) for m, r in rank_fixed.items()},
             {m: float(r) for m, r in rank_equal_safety.items()},
+            min_n=3,
         )
 
         results_by_judge[judge] = {
@@ -423,7 +431,17 @@ def compute_method_summaries(
                 "by_normalized_auc": rank_auc,
                 f"by_fixed_alpha_{fixed_alpha}": rank_fixed,
                 "kendall_tau_fixed_vs_auc": round(p3_tau, 6) if p3_tau is not None else None,
+                "kendall_tau_fixed_vs_auc_n": n_fixed_auc,
+                "kendall_tau_fixed_vs_auc_note": (
+                    f"reference_only (n={n_fixed_auc})" if p3_tau is not None and n_fixed_auc <= 5 else None
+                ),
                 "kendall_tau_fixed_vs_equal_safety": round(p3_tau_eq, 6) if p3_tau_eq is not None else None,
+                "kendall_tau_fixed_vs_equal_safety_n": n_fixed_eq,
+                "kendall_tau_fixed_vs_equal_safety_note": (
+                    f"omitted (n={n_fixed_eq} < 3)" if p3_tau_eq is None else (
+                        f"reference_only (n={n_fixed_eq})" if n_fixed_eq <= 5 else None
+                    )
+                ),
             },
         }
 
