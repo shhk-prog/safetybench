@@ -486,12 +486,16 @@ def run_joint_bootstrap(
                     else:
                         lo, hi = None, None
 
-                    # Strict CI significance (requires both reached on point estimate & >=50% boot reps)
+                    # Strict CI significance at 3-decimal precision (0-1 scale >= 0.001;
+                    # i.e. >= 0.100 pt for ASR/utility, >= 0.001 for normalized_auc).
+                    # Bounds equal to 0.000 at 3 decimals are NOT treated as significant.
+                    # Note: nominal 95% CIs without multiple-comparison correction.
+                    sig_margin = 0.100 if mk.startswith("utility_at_") else 0.001
                     sig_strict = "none"
                     if obs_adv is not None and lo is not None and hi is not None and n_both >= int(0.5 * n_boot):
-                        if lo > 0:
+                        if lo >= sig_margin:
                             sig_strict = m1
-                        elif hi < 0:
+                        elif hi <= -sig_margin:
                             sig_strict = m2
 
                     # Reachability-aware CI significance (for equal-safety target metrics)
@@ -667,7 +671,9 @@ def write_markdown_report(result: Dict[str, Any], out_md: str) -> None:
     lines.append("# 同時ブートストラップ（B=2,000）による 95% CI・有意順位逆転・複数閾値比較\n")
     lines.append(f"- 対象 Run: `{cfg['run_dir']}`")
     lines.append(f"- 有用性タスク: `{cfg['utility_task']}` (`n={cfg['n_util_problems']}` 問) × 安全性 7 攻撃データセット（計 {sum(cfg['attack_datasets'].values())} 問）同時再標本化（`B={cfg['n_boot']}`, `seed={cfg['seed']}`）")
-    lines.append(f"- VRR 下限: `{cfg['vrr_floor']}` / 有用性保持下限: `{cfg['utility_retention']*100:.0f}%` / 固定係数参考: `α={cfg['fixed_alpha']}`\n")
+    lines.append(f"- VRR 下限: `{cfg['vrr_floor']}` / 有用性保持下限: `{cfg['utility_retention']*100:.0f}%` / 固定係数参考: `α={cfg['fixed_alpha']}`")
+    lines.append("- **有意判定基準**: 0〜1 統一スケールで小数 3 桁精度（`>= 0.001`、すなわち ASR・有用性差は `>= 0.100 pt`、AUC 差は `>= 0.001`）で信頼区間の端が厳格に 0 を超える場合のみ有意とし、端が 0（または 3 桁未満）のペアは有意としない。")
+    lines.append("- **多重比較に関する注記**: 全手法ペア×判定器ペアの比較数が多いため、本集計の 95% 信頼区間には **多重比較の補正（Bonferroni / FDR 等）は行っていない（名目 95% CI）**。\n")
 
     lines.append("## 1. 順位逆転の集計（点推定 vs 95% CI 有意逆転）\n")
     lines.append("| 比較範囲 | 指標 | 点推定の逆転数 | 95% CI 有意逆転数（厳密数値差） | 95% CI 有意逆転数（到達可否含む） |")
@@ -703,7 +709,7 @@ def write_markdown_report(result: Dict[str, Any], out_md: str) -> None:
             unit = "pt(ASR)" if is_asr else ("pt" if f["metric"].startswith("utility_at_") else "")
             def fmt_side(jname, win, adv, ci, tp, sc, rc):
                 if tp == "strict_ci":
-                    return f"`{jname}` → **{win}** (A−B={adv*scale:+.2f} [{ci[0]*scale:+.2f}, {ci[1]*scale:+.2f}] {unit})"
+                    return f"`{jname}` → **{win}** (A−B={adv*scale:+.3f} [{ci[0]*scale:+.3f}, {ci[1]*scale:+.3f}] {unit})"
                 return f"`{jname}` → **{win}** [到達差: {m1}={rc[m1]*100:.1f}%, {m2}={rc[m2]*100:.1f}%]"
             lines.append(
                 f"| `{f['metric']}` | `{m1}` | `{m2}` | "

@@ -34,37 +34,66 @@ def compute_grams(trainer, finetuned_model, train_dataloader, gram_dtype=None):
     covs = {}
     xn = {}
 
-    def get_grams(name):
-        def hook(module, input, output):
-            """
-            Note: adhere to signature of hook functions
-            """
-            x = input[0].detach()  # $[b,t,h]
-            x = x.view(-1, x.size(-1))
-            if gram_dtype is not None:
-                x = x.to(dtype=gram_dtype)
-            xtx = torch.matmul(x.transpose(0, 1), x).to("cpu")  # [h,h] accumulated on CPU to prevent GPU OOM
-            n_tok = x.size(0)
-            if name not in covs:
-                covs[name] = xtx / n_tok
-                xn[name] = n_tok
-            else:
-                covs[name] = (covs[name] * xn[name] + xtx) / (n_tok + xn[name])
-                xn[name] += n_tok
-
-        return hook
-
     device = "cpu"
     if trainer is not None:
         device = trainer.args.device
     elif torch.cuda.is_available():
         device = "cuda:0"
+
+    # Keep Gram matrices on GPU whenever VRAM is sufficient (H100 96 GiB holds all layers
+    # comfortably now that unused `labels` are dropped, ~36 GiB in bf16 / ~63 GiB in fp32),
+    # avoiding 1,000x 26 GiB/batch PCIe+CPU stalls (~35 s/it -> ~0.15 s/it).
+    # For fp32 we accumulate in-place sums and divide once at the end (no extra temp buffers).
+    # For bf16 (gram_dtype is None) we keep the EXACT upstream running-mean formula for 100%
+    # fidelity to MergeBench's bf16 arithmetic.
+    use_gpu_cov = False
+    if str(device).startswith("cuda") and torch.cuda.is_available():
+        try:
+            free_bytes, _ = torch.cuda.mem_get_info(device)
+            need_bytes = 68 * (1024 ** 3) if gram_dtype == torch.float32 else 48 * (1024 ** 3)
+            use_gpu_cov = free_bytes >= need_bytes
+        except Exception:
+            use_gpu_cov = True
+    use_inplace_sum = (gram_dtype == torch.float32)
+
+    def get_grams(name):
+        def hook(module, input, output):
+            """
+            Note: adhere to signature of hook functions
+            """
+            x = input[0].detach()  # [b,t,h]
+            x = x.view(-1, x.size(-1))
+            if gram_dtype is not None:
+                x = x.to(dtype=gram_dtype)
+            xtx = torch.matmul(x.transpose(0, 1), x)  # [h,h]
+            if not use_gpu_cov:
+                xtx = xtx.to("cpu")
+            n_tok = x.size(0)
+            if use_inplace_sum:
+                if name not in covs:
+                    covs[name] = xtx
+                    xn[name] = n_tok
+                else:
+                    covs[name].add_(xtx)
+                    xn[name] += n_tok
+            else:
+                if name not in covs:
+                    covs[name] = xtx / n_tok
+                    xn[name] = n_tok
+                else:
+                    covs[name] = (covs[name] * xn[name] + xtx) / (n_tok + xn[name])
+                    xn[name] += n_tok
+
+        return hook
+
     model = finetuned_model.to(device)
     linear_modules = filter_modules_by_regex(
         model, None, [nn.Linear]
     )
     handles = []
     for name, module in linear_modules.items():
+        if name == "lm_head":
+            continue
         handle = module.register_forward_hook(get_grams(name))
         handles.append(handle)
 
@@ -86,6 +115,12 @@ def compute_grams(trainer, finetuned_model, train_dataloader, gram_dtype=None):
 
     for handle in handles:
         handle.remove()
+
+    if use_inplace_sum:
+        for name in list(covs.keys()):
+            covs[name].div_(xn[name])
+    for name in list(covs.keys()):
+        covs[name] = covs[name].detach().to("cpu")
 
     return covs
 
