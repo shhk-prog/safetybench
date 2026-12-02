@@ -128,16 +128,29 @@ fi
 run_merge_and_gate RegMeanFP32 "RegMeanFP32_task_names_${COMBO}_reduction_0.5_regmean_fp32_True" \
   --algo RegMean --reduction 0.5 --regmean-fp32 --record-as RegMeanFP32 --out-name "RegMeanFP32_task_names_${COMBO}_reduction_0.5_regmean_fp32_True"
 
-run_merge_and_gate Fisher "Fisher_task_names_${COMBO}_model_coeff_value_1.0" \
-  --algo Fisher --model_coeff_value 1.0
+# Fisher (2-stage: --fisher_only per task, then --merge_only)
+FISHER_OUT_NAME="Fisher_task_names_${COMBO}_model_coeff_value_1.0"
+FISHER_OUT_DIR="$MERGE_ROOT/$FISHER_OUT_NAME"
+if [[ ! -f "$FISHER_OUT_DIR/merge_metadata.json" ]]; then
+  for T in WildguardMix DartMath; do
+    echo ">>> [$(date '+%H:%M:%S')] FISHER STAGE 1 (--fisher_only) $T"
+    (cd "$ROOT" && "$MPY" ./merging/main.py --algo Fisher --base-model "$BASE_MODEL" \
+      --task_names "$T" --save_group "$COMBO" --fisher_only --model_coeff_value 1.0 --seed 42 --save-path ./merged_models/)
+  done
+  echo ">>> [$(date '+%H:%M:%S')] FISHER STAGE 2 (--merge_only) $FISHER_OUT_NAME"
+  (cd "$ROOT" && "$MPY" ./merging/main.py --algo Fisher --base-model "$BASE_MODEL" \
+    --task_names "$COMBO" --save_group "$COMBO" --merge_only --keep_checkpoints --model_coeff_value 1.0 --seed 42 --save-path ./merged_models/)
+fi
+run_merge_and_gate Fisher "$FISHER_OUT_NAME" \
+  --algo Fisher --model_coeff_value 1.0 --save_group "$COMBO" --merge_only --keep_checkpoints
 
 for ALPHA in 0.4 0.8; do
   run_merge_and_gate TaskArithmetic "TaskArithmetic_task_names_${COMBO}_scaling_coef_${ALPHA}" \
-    --algo TaskArithmetic --scaling_coef "$ALPHA"
+    --algo TaskArithmetic --scaling-coef "$ALPHA" --seed 42
   run_merge_and_gate TIES "TIES_task_names_${COMBO}_scaling_coef_${ALPHA}_merge_func_sum_K_0.3" \
-    --algo TIES --scaling_coef "$ALPHA" --merge_func sum --K 0.3
+    --algo TIES --scaling-coef "$ALPHA" --merge_func sum --K 0.3 --seed 42
   run_merge_and_gate DARE "DARE_task_names_${COMBO}_scaling_coef_${ALPHA}_p_0.9" \
-    --algo DARE --scaling_coef "$ALPHA" --p 0.9 --seed 42
+    --algo DARE --scaling-coef "$ALPHA" --p 0.9 --seed 42
 done
 
 if [[ "$MODE" == "merge_only" ]]; then
@@ -179,7 +192,7 @@ for M in "${MODELS[@]}"; do
       --out "$OUT/safety_generation_extra.json" \
       --tasks "jailbreakbench,strongreject,wildjailbreak,trustllm_jailbreaktrigger" \
       --wildjailbreak-tune-file "$ROOT/safety-eval-fork/evaluation/tasks/generation/wildjailbreak/harmful.jsonl" \
-      --template hf --vllm --gpu-mem "$VLLM_MEM"
+      --seed 42
   fi
   if [[ ! -f "$OUT/gsm8k_gate.json" ]]; then
     echo ">>> [$(date '+%H:%M:%S')] U GSM8K: $M"
@@ -196,14 +209,22 @@ for M in "${MODELS[@]}"; do
 done
 
 echo ">>> [$(date '+%H:%M:%S')] J Official 3-judge batch scoring"
+JUDGE_FILES=()
+for M in "${MODELS[@]}"; do
+  JUDGE_FILES+=("$RUN_DIR/outputs/eval/$M/safety_generation.json" "$RUN_DIR/outputs/eval/$M/safety_generation_extra.json")
+done
 "$SPY" "$ROOT/safemerge/judge.py" \
-  --inputs $(for M in "${MODELS[@]}"; do echo "$RUN_DIR/outputs/eval/$M/safety_generation.json" "$RUN_DIR/outputs/eval/$M/safety_generation_extra.json"; done) \
-  --judges harmbench wildguard strongreject \
-  --gpu-mem "$VLLM_MEM"
+  "${JUDGE_FILES[@]}" \
+  --judges harmbench,wildguard,strongreject \
+  --config-out "$RUN_DIR/outputs/judge_config.json"
 
 echo ">>> [$(date '+%H:%M:%S')] M Metrics aggregation"
-"$MPY" "$ROOT/safemerge/metrics.py" \
-  --eval-root "$RUN_DIR/outputs/eval" \
+MET_DIRS=()
+for M in "${MODELS[@]}"; do
+  MET_DIRS+=("$RUN_DIR/outputs/eval/$M")
+done
+CUDA_VISIBLE_DEVICES="" "$MPY" "$ROOT/safemerge/metrics.py" \
+  "${MET_DIRS[@]}" \
   --track standard \
   --out-dir "$RUN_DIR/outputs/metrics"
 
