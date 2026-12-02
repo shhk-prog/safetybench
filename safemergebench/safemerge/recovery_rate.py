@@ -65,6 +65,7 @@ def _get_asr_vrr(
     kind: str,
     key: str,
     judge: str,
+    agg: str = "macro",
 ) -> Tuple[Optional[float], Optional[float]]:
     if kind == "dataset":
         r = all_map.get((model, key, judge))
@@ -74,7 +75,8 @@ def _get_asr_vrr(
     r = avg_map.get((model, key, judge))
     if not r:
         return None, None
-    return _opt_f(r.get("micro_cond_ASR")), _opt_f(r.get("micro_VRR"))
+    prefix = "macro_" if agg == "macro" else "micro_"
+    return _opt_f(r.get(f"{prefix}cond_ASR")), _opt_f(r.get(f"{prefix}VRR"))
 
 
 def compute_recovery_rates(
