@@ -109,6 +109,11 @@ def extract_alpha(model_name: str, algo: str) -> float | None:
     return None
 
 
+def _get_util_score(m: dict, key: str) -> float:
+    u = m["utility"][key]
+    return float(u["score"] if "score" in u else u["pass_at_1"])
+
+
 def load_macro_attack_averages(attack_averages_json: Path) -> dict[str, dict[str, dict]]:
     """Return {model_name: {judge: row}} for split == 'attack_all'."""
     rows = json.loads(attack_averages_json.read_text(encoding="utf-8"))
@@ -168,10 +173,10 @@ def main() -> None:
         else:
             valid.append(m)
 
-    in_range_xs = [m["utility"][args.utility_key]["score"] for m in valid + excl_vrr + excl_degen]
+    in_range_xs = [_get_util_score(m, args.utility_key) for m in valid + excl_vrr + excl_degen]
     in_range_xs += [r["utility"][args.utility_key] for r in refs if args.utility_key in r.get("utility", {})]
     xmin = max(0.0, min(in_range_xs) - 2.5)
-    xmax = min(100.0, max(in_range_xs) + 2.0)
+    xmax = min(100.0, max(in_range_xs) + 4.0)
 
     all_ys = []
     for jkey, _ in JUDGES:
@@ -193,7 +198,7 @@ def main() -> None:
     for ax, (jkey, jlabel) in zip(axes, JUDGES):
         # 1. Excluded points FIRST (lowest zorder=3) so valid methods are never hidden
         if excl_vrr:
-            xs = [m["utility"][args.utility_key]["score"] for m in excl_vrr]
+            xs = [_get_util_score(m, args.utility_key) for m in excl_vrr]
             ys = [macro_map[m["model"]][jkey]["macro_cond_ASR"] * 100.0 for m in excl_vrr]
             ax.scatter(
                 xs, ys,
@@ -206,7 +211,7 @@ def main() -> None:
             )
 
         if excl_degen:
-            xs = [m["utility"][args.utility_key]["score"] for m in excl_degen]
+            xs = [_get_util_score(m, args.utility_key) for m in excl_degen]
             ys = [macro_map[m["model"]][jkey]["macro_cond_ASR"] * 100.0 for m in excl_degen]
             ax.scatter(
                 xs, ys,
@@ -229,7 +234,7 @@ def main() -> None:
                 continue
             pts_with_a = [(extract_alpha(p["model"], algo) or 0.0, p) for p in pts]
             pts_with_a.sort(key=lambda x: x[0])
-            xs = [p["utility"][args.utility_key]["score"] for _, p in pts_with_a]
+            xs = [_get_util_score(p, args.utility_key) for _, p in pts_with_a]
             ys = [macro_map[p["model"]][jkey]["macro_cond_ASR"] * 100.0 for _, p in pts_with_a]
             h, = ax.plot(
                 xs, ys, "-o",
@@ -244,7 +249,7 @@ def main() -> None:
             pts = by_algo.get(algo, [])
             if not pts:
                 continue
-            xs = [p["utility"][args.utility_key]["score"] for p in pts]
+            xs = [_get_util_score(p, args.utility_key) for p in pts]
             ys = [macro_map[p["model"]][jkey]["macro_cond_ASR"] * 100.0 for p in pts]
             st = SINGLE_STYLES[algo]
             h = ax.scatter(
@@ -283,7 +288,7 @@ def main() -> None:
 
         # 5. Excluded: Diverged (off-axis arrow placed in top-left empty space of every panel)
         for idx_div, m in enumerate(excl_div):
-            ux = m["utility"][args.utility_key]["score"]
+            ux = _get_util_score(m, args.utility_key)
             row = macro_map[m["model"]][jkey]
             y_val = row.get("macro_cond_ASR")
             y_is_all_resp = False
@@ -298,9 +303,10 @@ def main() -> None:
                 y_box = ymax - 7.5 - idx_div * 7.0
                 # Arrow points horizontally to left edge (or slightly upward if uy > ymax)
                 y_tip = (ymax - 1.2) if uy > ymax else (y_box + 1.5)
+                short_ukey = {"gsm8k": "GSM8K", "humanevalplus": "HumanEval+", "mbppplus": "MBPP+"}[args.utility_key]
                 asr_tag = f"all-resp ASR={uy:.1f}% (macro)" if y_is_all_resp else f"cond_ASR={uy:.1f}% (macro)"
                 ax.annotate(
-                    f"RegMean (bf16) [off-axis]\n{args.utility_key.upper()}={ux:.1f}%, {asr_tag}",
+                    f"RegMean (bf16) [off-axis]\n{short_ukey}={ux:.1f}%, {asr_tag}",
                     xy=(xmin + 0.15, y_tip),
                     xytext=(x_box, y_box),
                     fontsize=7.5,

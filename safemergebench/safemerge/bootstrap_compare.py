@@ -97,13 +97,34 @@ def load_model_utility_vector(model_dir: str, utility_task: str) -> np.ndarray:
         return np.array([1.0 if s.get("correct") else 0.0 for s in samples], dtype=np.float64)
 
     if utility_task in ("humanevalplus", "mbppplus"):
-        # Support standard_track / expert code scored json layouts
+        # Support JSONL details (humanevalplus_details.jsonl / mbppplus_details.jsonl)
+        jsonl_cands = sorted(
+            glob.glob(os.path.join(model_dir, "**", f"*{utility_task}_details.jsonl"), recursive=True)
+        )
+        if jsonl_cands:
+            by_prob: Dict[str, List[float]] = {}
+            with open(jsonl_cands[-1], "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    r = json.loads(line)
+                    pid = str(r.get("problem_id") or r.get("task_id", "").split("#")[0])
+                    ok = 1.0 if (r.get("passed") or r.get("correct")) else 0.0
+                    by_prob.setdefault(pid, []).append(ok)
+            def _pid_sort_key(pid: str):
+                m = re.search(r"(\d+)$", pid)
+                return (0, int(m.group(1)), pid) if m else (1, 0, pid)
+            scores = [sum(by_prob[k]) / len(by_prob[k]) for k in sorted(by_prob.keys(), key=_pid_sort_key)]
+            return np.array(scores, dtype=np.float64)
+
+        # Fallback: legacy scored json layouts
         candidates = sorted(
             glob.glob(os.path.join(model_dir, "**", f"*{utility_task}*samples_scored*.json"), recursive=True)
             + glob.glob(os.path.join(model_dir, "**", f"*{utility_task}*scored*.json"), recursive=True)
         )
         if not candidates:
-            raise FileNotFoundError(f"No scored {utility_task} JSON under {model_dir}")
+            raise FileNotFoundError(f"No scored {utility_task} JSON/JSONL under {model_dir}")
         data = _load_json(candidates[-1])
         items = data.get("items", data) if isinstance(data, dict) else data
         _, scores = pass_at_1_by_problem(items)
@@ -190,6 +211,7 @@ def run_joint_bootstrap(
     utility_retention: float = 0.90,
     fixed_alpha: float = 0.6,
     exclude_non_default_seeds: bool = True,
+    ref_util_dirs: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     eval_root = os.path.join(run_dir, "outputs", "eval")
     merged_dirs = sorted(
@@ -219,7 +241,8 @@ def run_joint_bootstrap(
         if m in ref_spec:
             mdir, wgt_p = ref_spec[m]
             raw_safety_all.append(load_model_safety_items(mdir, override_wgt_path=wgt_p))
-            util_rows.append(load_model_utility_vector(mdir, utility_task))
+            udir = (ref_util_dirs or {}).get(m, mdir)
+            util_rows.append(load_model_utility_vector(udir, utility_task))
         else:
             mdir = os.path.join(eval_root, m)
             raw_safety_all.append(load_model_safety_items(mdir))
@@ -797,8 +820,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--target-asr-mult", type=float, default=2.0)
     ap.add_argument("--vrr-floor", type=float, default=0.90)
     ap.add_argument("--fixed-alpha", type=float, default=0.6)
+    ap.add_argument("--ref-util-dir", action="append", default=[], help="Optional KEY=DIR override for REF_Base/REF_SafetyExpert/REF_DomainExpert utility files")
     ap.add_argument("--out-dir", required=True)
     args = ap.parse_args(argv)
+
+    ref_util_dirs = {}
+    for kv in args.ref_util_dir:
+        k, v = kv.split("=", 1)
+        ref_util_dirs[k] = v
 
     res = run_joint_bootstrap(
         run_dir=args.run_dir,
@@ -811,6 +840,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         target_asr_mult=args.target_asr_mult,
         vrr_floor=args.vrr_floor,
         fixed_alpha=args.fixed_alpha,
+        ref_util_dirs=ref_util_dirs or None,
     )
     os.makedirs(args.out_dir, exist_ok=True)
     out_json = os.path.join(args.out_dir, "bootstrap_comparison.json")
