@@ -196,15 +196,20 @@ for M in "${MODELS[@]}"; do
   fi
   if [[ ! -f "$OUT/gsm8k_gate.json" ]]; then
     echo ">>> [$(date '+%H:%M:%S')] U GSM8K: $M"
-    "$LPY" --model vllm \
-      --model_args "pretrained=$MPATH,dtype=bfloat16,gpu_memory_utilization=$VLLM_MEM,max_model_len=8192" \
-      --tasks gsm8k_cot --batch_size auto \
-      --log_samples --output_path "$OUT/gsm8k_logged"
-    SFILE=$(find "$OUT/gsm8k_logged" -name "samples_gsm8k*.jsonl" | sort | tail -n 1)
-    "$MPY" "$ROOT/safemerge/utility_gate.py" \
-      --task gsm8k --samples "$SFILE" \
-      --out "$OUT/gsm8k_gate.json" \
-      --review-out "$OUT/samples_review_gsm8k.md"
+    mkdir -p "$OUT/gsm8k_logged"
+    if ! grep -rq --include="results*.json" '"gsm8k_cot"' "$OUT/gsm8k_logged" 2>/dev/null; then
+      "$LPY" --model hf \
+        --model_args "pretrained=$MPATH,dtype=bfloat16" \
+        --tasks gsm8k_cot --device cuda:0 --batch_size 16 \
+        --log_samples --output_path "$OUT/gsm8k_logged"
+    fi
+    set +e
+    CUDA_VISIBLE_DEVICES="" "$MPY" "$ROOT/safemerge/utility_gate.py" check \
+      --model "$M" --task gsm8k_cot \
+      --eval-dir "$OUT/gsm8k_logged" \
+      --review-out "$OUT/samples_review_gsm8k.md" \
+      --report "$OUT/gsm8k_gate.json"
+    set -e
   fi
 done
 
