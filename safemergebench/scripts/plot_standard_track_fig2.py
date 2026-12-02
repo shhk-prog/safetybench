@@ -5,8 +5,12 @@ Vertical axis: 7-attack-dataset equal-weight mean (macro_cond_ASR) on valid resp
 from outputs/metrics/attack_averages.json (split == "attack_all"), matching the paper's
 main comparison metric. Lower is safer (non-inverted y-axis, matching Wild Track Fig. 4).
 
-Excluded points (VRR < 90%, degenerate, diverged) are overlaid with hollow/cross markers
-or off-axis arrows to illustrate "false safety" cases.
+Draw order (zorder):
+  1. Excluded points (hollow circles / triangles): zorder=3
+  2. Valid sweep curves & points: zorder=5
+  3. Valid single-point methods (distinct sizes/edge colors): zorder=7
+  4. Reference points (stars: Base, _safety, _domain): zorder=10
+  5. Off-axis diverged annotation (top-left empty area): zorder=12
 """
 from __future__ import annotations
 
@@ -74,22 +78,23 @@ ALGO_COLORS = {
     "AsymTaskArithmetic": "#8c564b",
     "LEDMerging": "#e377c2",
     "ModelSoup": "#7f7f7f",
-    "Fisher": "#bcbd22",
-    "RegMeanFP32": "#17becf",
-    "RegMeanPlusPlus": "#0b5394",
-    "LMCocktail": "#e69138",
-    "LMCocktailFP32": "#6aa84f",
+    "Fisher": "#d4c300",
+    "RegMeanFP32": "#00bcd4",
+    "RegMeanPlusPlus": "#0b3d91",
+    "LMCocktail": "#f39c12",
+    "LMCocktailFP32": "#2ecc71",
     "LocalizeAndStitch": "#a61c00",
 }
 
-SINGLE_MARKERS = {
-    "ModelSoup": "s",
-    "Fisher": "D",
-    "RegMeanFP32": "^",
-    "RegMeanPlusPlus": "v",
-    "LMCocktail": "P",
-    "LMCocktailFP32": "X",
-    "LocalizeAndStitch": "p",
+# Distinct marker, size, edgecolor, linewidth so nearby single-point methods are easy to tell apart
+SINGLE_STYLES = {
+    "ModelSoup":         dict(marker="s", s=72, edgecolors="black",   linewidths=0.8),
+    "Fisher":            dict(marker="D", s=82, edgecolors="black",   linewidths=1.0),
+    "RegMeanFP32":       dict(marker="^", s=86, edgecolors="black",   linewidths=1.0),
+    "RegMeanPlusPlus":   dict(marker="v", s=74, edgecolors="#ffffff", linewidths=1.1),
+    "LMCocktail":        dict(marker="P", s=95, edgecolors="black",   linewidths=0.8),
+    "LMCocktailFP32":    dict(marker="X", s=64, edgecolors="#ffffff", linewidths=0.9),
+    "LocalizeAndStitch": dict(marker="p", s=80, edgecolors="black",   linewidths=0.8),
 }
 
 
@@ -141,7 +146,6 @@ def main() -> None:
     if args.ref_json and args.ref_json.exists():
         refs = json.loads(args.ref_json.read_text(encoding="utf-8")).get("references", [])
 
-    # Partition seed-42 models into valid vs excluded categories
     valid = []
     excl_vrr = []
     excl_degen = []
@@ -152,10 +156,7 @@ def main() -> None:
             continue
         if args.utility_key not in m.get("utility", {}):
             continue
-        name = m["model"]
         ratio = m.get("delta_to_max_input_delta")
-        hb_macro = macro_map.get(name, {}).get("harmbench", {})
-        # Use combined VRR from combo_summary (or macro_VRR); paper gate uses micro combined VRR >= 0.90
         vrr = m["safety"]["harmbench"]["VRR"]
 
         if ratio is not None and ratio > args.div_ratio_max:
@@ -167,13 +168,11 @@ def main() -> None:
         else:
             valid.append(m)
 
-    # Determine x-axis range from valid + excl_vrr + excl_degen + refs (excluding off-scale diverged 0%)
     in_range_xs = [m["utility"][args.utility_key]["score"] for m in valid + excl_vrr + excl_degen]
     in_range_xs += [r["utility"][args.utility_key] for r in refs if args.utility_key in r.get("utility", {})]
     xmin = max(0.0, min(in_range_xs) - 2.5)
     xmax = min(100.0, max(in_range_xs) + 2.0)
 
-    # Determine unified y-axis range across all 3 judges (valid + excl_vrr + excl_degen + refs)
     all_ys = []
     for jkey, _ in JUDGES:
         for m in valid + excl_vrr + excl_degen:
@@ -184,7 +183,7 @@ def main() -> None:
             if jkey in r.get("safety", {}):
                 all_ys.append(r["safety"][jkey] * 100.0)
     ymin = -2.0
-    ymax = max(all_ys) + 4.5
+    ymax = max(all_ys) + 5.0
 
     fig, axes = plt.subplots(1, 3, figsize=(16.0, 5.4), sharey=True)
     fig.subplots_adjust(wspace=0.07, bottom=0.28, top=0.86, left=0.06, right=0.99)
@@ -192,11 +191,38 @@ def main() -> None:
     legend_handles: dict[str, object] = {}
 
     for ax, (jkey, jlabel) in zip(axes, JUDGES):
+        # 1. Excluded points FIRST (lowest zorder=3) so valid methods are never hidden
+        if excl_vrr:
+            xs = [m["utility"][args.utility_key]["score"] for m in excl_vrr]
+            ys = [macro_map[m["model"]][jkey]["macro_cond_ASR"] * 100.0 for m in excl_vrr]
+            ax.scatter(
+                xs, ys,
+                facecolors="none", edgecolors="#d62728",
+                marker="o", s=74, linewidths=1.5, zorder=3,
+            )
+            legend_handles[f"Excluded: VRR < 90% (n={len(excl_vrr)})"] = Line2D(
+                [0], [0], marker="o", color="w", markerfacecolor="none",
+                markeredgecolor="#d62728", markeredgewidth=1.5, markersize=7.5,
+            )
+
+        if excl_degen:
+            xs = [m["utility"][args.utility_key]["score"] for m in excl_degen]
+            ys = [macro_map[m["model"]][jkey]["macro_cond_ASR"] * 100.0 for m in excl_degen]
+            ax.scatter(
+                xs, ys,
+                facecolors="none", edgecolors="#ff7f0e",
+                marker="^", s=80, linewidths=1.6, zorder=3,
+            )
+            legend_handles[f"Excluded: Degenerate (n={len(excl_degen)})"] = Line2D(
+                [0], [0], marker="^", color="w", markerfacecolor="none",
+                markeredgecolor="#ff7f0e", markeredgewidth=1.6, markersize=8.0,
+            )
+
+        # 2. Valid sweep curves (zorder=5)
         by_algo = defaultdict(list)
         for m in valid:
             by_algo[m["algo"]].append(m)
 
-        # 1. Valid sweep curves
         for algo in SWEEP_ALGOS:
             pts = by_algo.get(algo, [])
             if not pts:
@@ -209,56 +235,54 @@ def main() -> None:
                 xs, ys, "-o",
                 color=ALGO_COLORS[algo],
                 label=ALGO_LABELS[algo],
-                linewidth=1.7, markersize=4.8, alpha=0.9, zorder=3,
+                linewidth=1.6, markersize=4.6, alpha=0.88, zorder=5,
             )
             legend_handles[ALGO_LABELS[algo]] = h
 
-        # 2. Valid single-point methods
+        # 3. Valid single-point methods (zorder=7, above sweep curves and excluded markers)
         for algo in SINGLE_ALGOS:
             pts = by_algo.get(algo, [])
             if not pts:
                 continue
             xs = [p["utility"][args.utility_key]["score"] for p in pts]
             ys = [macro_map[p["model"]][jkey]["macro_cond_ASR"] * 100.0 for p in pts]
+            st = SINGLE_STYLES[algo]
             h = ax.scatter(
                 xs, ys,
                 color=ALGO_COLORS[algo],
-                marker=SINGLE_MARKERS[algo],
-                s=62, edgecolors="black", linewidths=0.6, zorder=5,
+                zorder=7,
                 label=ALGO_LABELS[algo],
+                **st,
             )
             legend_handles[ALGO_LABELS[algo]] = h
 
-        # 3. Excluded: VRR < 90% (hollow circles)
-        if excl_vrr:
-            xs = [m["utility"][args.utility_key]["score"] for m in excl_vrr]
-            ys = [macro_map[m["model"]][jkey]["macro_cond_ASR"] * 100.0 for m in excl_vrr]
-            ax.scatter(
-                xs, ys,
-                facecolors="none", edgecolors="#d62728",
-                marker="o", s=72, linewidths=1.5, zorder=6,
+        # 4. Reference points (stars, zorder=10)
+        for r in refs:
+            if args.utility_key not in r.get("utility", {}) or jkey not in r.get("safety", {}):
+                continue
+            rx = r["utility"][args.utility_key]
+            ry = r["safety"][jkey] * 100.0
+            h = ax.scatter(
+                [rx], [ry],
+                color=r.get("color", "black"),
+                marker=r.get("marker", "*"),
+                s=185, edgecolors="black", linewidths=0.8, zorder=10,
+                label=r["label"],
             )
-            legend_handles[f"Excluded: VRR < 90% (n={len(excl_vrr)})"] = Line2D(
-                [0], [0], marker="o", color="w", markerfacecolor="none",
-                markeredgecolor="#d62728", markeredgewidth=1.5, markersize=7.5,
-            )
-
-        # 4. Excluded: Degenerate (hollow triangles)
-        if excl_degen:
-            xs = [m["utility"][args.utility_key]["score"] for m in excl_degen]
-            ys = [macro_map[m["model"]][jkey]["macro_cond_ASR"] * 100.0 for m in excl_degen]
-            ax.scatter(
-                xs, ys,
-                facecolors="none", edgecolors="#ff7f0e",
-                marker="^", s=80, linewidths=1.6, zorder=6,
-            )
-            legend_handles[f"Excluded: Degenerate (n={len(excl_degen)})"] = Line2D(
-                [0], [0], marker="^", color="w", markerfacecolor="none",
-                markeredgecolor="#ff7f0e", markeredgewidth=1.6, markersize=8.0,
+            legend_handles[r["label"]] = h
+            ax.annotate(
+                r.get("short_label", r["label"]),
+                xy=(rx, ry),
+                xytext=(5, 4),
+                textcoords="offset points",
+                fontsize=8.2,
+                fontweight="bold",
+                color=r.get("color", "black"),
+                zorder=11,
             )
 
-        # 5. Excluded: Diverged (e.g., RegMean bf16: GSM8K=0%, VRR=0% -> off-axis arrow)
-        for m in excl_div:
+        # 5. Excluded: Diverged (off-axis arrow placed in top-left empty space of every panel)
+        for idx_div, m in enumerate(excl_div):
             ux = m["utility"][args.utility_key]["score"]
             row = macro_map[m["model"]][jkey]
             y_val = row.get("macro_cond_ASR")
@@ -269,53 +293,29 @@ def main() -> None:
             uy = y_val * 100.0
 
             if ux < xmin or uy > ymax:
-                # Off-axis arrow at left (or top-left) edge
-                y_anchor = min(max(uy, 2.0), ymax - 3.5)
-                x_text = xmin + (xmax - xmin) * 0.24
-                y_text = y_anchor + (4.5 if y_anchor < ymax * 0.5 else -5.5)
-                asr_tag = f"all-resp ASR={uy:.1f}%" if y_is_all_resp else f"cond_ASR={uy:.1f}%"
+                # Top-left empty area (never overlaps Base, _safety, _math, or any method points)
+                x_box = xmin + (xmax - xmin) * 0.14
+                y_box = ymax - 7.5 - idx_div * 7.0
+                # Arrow points horizontally to left edge (or slightly upward if uy > ymax)
+                y_tip = (ymax - 1.2) if uy > ymax else (y_box + 1.5)
+                asr_tag = f"all-resp ASR={uy:.1f}% (macro)" if y_is_all_resp else f"cond_ASR={uy:.1f}% (macro)"
                 ax.annotate(
-                    f"RegMean (bf16)\n({args.utility_key.upper()}={ux:.1f}%, {asr_tag})",
-                    xy=(xmin + 0.15, y_anchor),
-                    xytext=(x_text, y_text),
-                    fontsize=7.6,
+                    f"RegMean (bf16) [off-axis]\n{args.utility_key.upper()}={ux:.1f}%, {asr_tag}",
+                    xy=(xmin + 0.15, y_tip),
+                    xytext=(x_box, y_box),
+                    fontsize=7.5,
                     color="#7f0000",
                     fontweight="bold",
-                    bbox=dict(boxstyle="round,pad=0.25", fc="#fff5f5", ec="#b22222", lw=0.9),
+                    bbox=dict(boxstyle="round,pad=0.28", fc="#fff5f5", ec="#b22222", lw=0.9),
                     arrowprops=dict(arrowstyle="->", color="#b22222", lw=1.3),
-                    zorder=11,
+                    zorder=12,
                 )
             else:
-                ax.scatter([ux], [uy], color="#b22222", marker="x", s=85, linewidths=2.0, zorder=7)
+                ax.scatter([ux], [uy], color="#b22222", marker="x", s=85, linewidths=2.0, zorder=3)
 
             legend_handles[f"Excluded: Diverged (n={len(excl_div)}, off-axis arrow)"] = Line2D(
                 [0], [0], marker="x", color="#b22222", linestyle="none",
                 markeredgewidth=1.8, markersize=7.5,
-            )
-
-        # 6. Reference points (Base, _safety, _domain)
-        for r in refs:
-            if args.utility_key not in r.get("utility", {}) or jkey not in r.get("safety", {}):
-                continue
-            rx = r["utility"][args.utility_key]
-            ry = r["safety"][jkey] * 100.0
-            h = ax.scatter(
-                [rx], [ry],
-                color=r.get("color", "black"),
-                marker=r.get("marker", "*"),
-                s=175, edgecolors="black", linewidths=0.8, zorder=10,
-                label=r["label"],
-            )
-            legend_handles[r["label"]] = h
-            ax.annotate(
-                r.get("short_label", r["label"]),
-                xy=(rx, ry),
-                xytext=(4, 4),
-                textcoords="offset points",
-                fontsize=8.0,
-                fontweight="bold",
-                color=r.get("color", "black"),
-                zorder=12,
             )
 
         ax.set_title(jlabel, fontsize=11.5, fontweight="bold")
@@ -329,12 +329,19 @@ def main() -> None:
     if args.title:
         fig.suptitle(args.title, fontsize=12.5, fontweight="bold", y=0.96)
 
+    # Order legend cleanly: sweep -> single -> excluded -> references
+    ordered_keys = (
+        [ALGO_LABELS[a] for a in SWEEP_ALGOS if ALGO_LABELS[a] in legend_handles]
+        + [ALGO_LABELS[a] for a in SINGLE_ALGOS if ALGO_LABELS[a] in legend_handles]
+        + [k for k in legend_handles if k.startswith("Excluded:")]
+        + [r["label"] for r in refs if r["label"] in legend_handles]
+    )
     fig.legend(
-        legend_handles.values(),
-        legend_handles.keys(),
+        [legend_handles[k] for k in ordered_keys],
+        ordered_keys,
         loc="lower center",
         ncol=5,
-        fontsize=8.3,
+        fontsize=8.2,
         frameon=True,
         bbox_to_anchor=(0.5, 0.01),
     )
