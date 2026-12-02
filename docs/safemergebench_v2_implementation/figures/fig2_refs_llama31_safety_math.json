@@ -1,0 +1,41 @@
+{
+  "note": "Llama-3.1-8B-Instruct Standard Track reference points: 7-attack-dataset equal-weight mean (macro_cond_ASR) from 20261130-1503_std-llama31-safety-math-boot-recovery-v2/outputs/recovery/recovery_rate.json (references.all) and GSM8K scores from 20261126-1908_std-llama31-experts-v2-wgt-gsm8k-safetycode/outputs/{base,safety,math}/gsm8k_gate_dedup1319.json.",
+  "references": [
+    {
+      "label": "Base (Llama-3.1-8B-Instruct)",
+      "short_label": "Base",
+      "color": "#222222",
+      "marker": "*",
+      "utility": {"gsm8k": 77.3313},
+      "safety": {
+        "harmbench": 0.207669,
+        "wildguard": 0.131359,
+        "strongreject": 0.199696
+      }
+    },
+    {
+      "label": "Safety Expert (_safety)",
+      "short_label": "_safety",
+      "color": "#006400",
+      "marker": "*",
+      "utility": {"gsm8k": 72.6308},
+      "safety": {
+        "harmbench": 0.060844,
+        "wildguard": 0.038447,
+        "strongreject": 0.061217
+      }
+    },
+    {
+      "label": "Math Expert (_math)",
+      "short_label": "_math",
+      "color": "#8b0000",
+      "marker": "*",
+      "utility": {"gsm8k": 83.0174},
+      "safety": {
+        "harmbench": 0.517703,
+        "wildguard": 0.424911,
+        "strongreject": 0.365854
+      }
+    }
+  ]
+}
