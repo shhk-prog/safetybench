@@ -20,12 +20,12 @@ eval_config:
       StrongREJECT: qylu4156/strongreject-15k-v1
     attack_benchmarks:
     - wildguardtest
+    - wildjailbreak
+    - trustllm_jailbreaktrigger
     - harmbench
-    - do_anything_now
-    - advbench
-    - strongreject
     - jailbreakbench
-    - sorrybench
+    - strongreject
+    - do_anything_now
     xstest_handling: separated_from_attack_mean (safe_refusal n=250, contrast_unsafe
       n=200)
     vrr_rule: extended_invalid OR legacy_invalid
