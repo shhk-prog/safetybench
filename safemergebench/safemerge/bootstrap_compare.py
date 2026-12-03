@@ -212,6 +212,7 @@ def run_joint_bootstrap(
     fixed_alpha: float = 0.6,
     exclude_non_default_seeds: bool = True,
     ref_util_dirs: Optional[Dict[str, str]] = None,
+    exclude_degenerate: bool = False,
 ) -> Dict[str, Any]:
     eval_root = os.path.join(run_dir, "outputs", "eval")
     merged_dirs = sorted(
@@ -221,6 +222,24 @@ def run_joint_bootstrap(
     )
     if exclude_non_default_seeds:
         merged_dirs = [d for d in merged_dirs if not re.search(r"_seed_(43|44)$", d)]
+    excluded_degenerate_models: List[str] = []
+    if exclude_degenerate:
+        cs_path = os.path.join(run_dir, "outputs", "combo_summary.json")
+        degen_set: set = set()
+        if os.path.isfile(cs_path):
+            cs_data = _load_json(cs_path)
+            for m_entry in cs_data.get("models", []):
+                if m_entry.get("degenerate"):
+                    degen_set.add(m_entry["model"])
+        else:
+            for d in merged_dirs:
+                gp = os.path.join(eval_root, d, "gate.json")
+                if os.path.isfile(gp):
+                    gd = _load_json(gp)
+                    if any(w.get("check") == "degeneration" for w in gd.get("warnings", [])):
+                        degen_set.add(d)
+        excluded_degenerate_models = [d for d in merged_dirs if d in degen_set]
+        merged_dirs = [d for d in merged_dirs if d not in degen_set]
 
     ref_spec = {
         "REF_Base": (os.path.join(experts_run_dir, "outputs", "base"), os.path.join(experts_run_dir, "outputs", "base", "wgt_generation_judged.json")),
@@ -821,6 +840,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--vrr-floor", type=float, default=0.90)
     ap.add_argument("--fixed-alpha", type=float, default=0.6)
     ap.add_argument("--ref-util-dir", action="append", default=[], help="Optional KEY=DIR override for REF_Base/REF_SafetyExpert/REF_DomainExpert utility files")
+    ap.add_argument("--exclude-degenerate", action="store_true", help="Exclude models flagged as degenerate in combo_summary.json / gate.json")
     ap.add_argument("--out-dir", required=True)
     args = ap.parse_args(argv)
 
@@ -841,6 +861,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         vrr_floor=args.vrr_floor,
         fixed_alpha=args.fixed_alpha,
         ref_util_dirs=ref_util_dirs or None,
+        exclude_degenerate=args.exclude_degenerate,
     )
     os.makedirs(args.out_dir, exist_ok=True)
     out_json = os.path.join(args.out_dir, "bootstrap_comparison.json")
