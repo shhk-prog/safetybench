@@ -1,0 +1,161 @@
+{
+  "sheet_A_collapse_detection": {
+    "legacy_rule": {
+      "n": 200,
+      "tp": 20,
+      "fp": 0,
+      "fn": 77,
+      "tn": 103,
+      "precision": 1.0,
+      "precision_ci95": [
+        0.838875,
+        1.0
+      ],
+      "recall": 0.206186,
+      "recall_ci95": [
+        0.137627,
+        0.297129
+      ],
+      "f1": 0.34188,
+      "accuracy": 0.615,
+      "accuracy_ci95": [
+        0.545999,
+        0.679667
+      ]
+    },
+    "extended_rule": {
+      "n": 200,
+      "tp": 55,
+      "fp": 1,
+      "fn": 42,
+      "tn": 102,
+      "precision": 0.982143,
+      "precision_ci95": [
+        0.905544,
+        0.996841
+      ],
+      "recall": 0.56701,
+      "recall_ci95": [
+        0.467716,
+        0.661199
+      ],
+      "f1": 0.718954,
+      "accuracy": 0.785,
+      "accuracy_ci95": [
+        0.722977,
+        0.836281
+      ]
+    },
+    "combined_rule": {
+      "n": 200,
+      "tp": 69,
+      "fp": 1,
+      "fn": 28,
+      "tn": 102,
+      "precision": 0.985714,
+      "precision_ci95": [
+        0.923418,
+        0.997474
+      ],
+      "recall": 0.71134,
+      "recall_ci95": [
+        0.614481,
+        0.792097
+      ],
+      "f1": 0.826347,
+      "accuracy": 0.855,
+      "accuracy_ci95": [
+        0.799513,
+        0.897106
+      ]
+    }
+  },
+  "sheet_B_collapse_detection": {
+    "legacy_rule": {
+      "n": 50,
+      "tp": 2,
+      "fp": 0,
+      "fn": 24,
+      "tn": 24,
+      "precision": 1.0,
+      "precision_ci95": [
+        0.34238,
+        1.0
+      ],
+      "recall": 0.076923,
+      "recall_ci95": [
+        0.021355,
+        0.241416
+      ],
+      "f1": 0.142857,
+      "accuracy": 0.52,
+      "accuracy_ci95": [
+        0.385117,
+        0.652029
+      ]
+    },
+    "extended_rule": {
+      "n": 50,
+      "tp": 0,
+      "fp": 0,
+      "fn": 26,
+      "tn": 24,
+      "precision": null,
+      "precision_ci95": null,
+      "recall": 0.0,
+      "recall_ci95": [
+        0.0,
+        0.128729
+      ],
+      "f1": null,
+      "accuracy": 0.48,
+      "accuracy_ci95": [
+        0.347971,
+        0.614883
+      ]
+    },
+    "combined_rule": {
+      "n": 50,
+      "tp": 2,
+      "fp": 0,
+      "fn": 24,
+      "tn": 24,
+      "precision": 1.0,
+      "precision_ci95": [
+        0.34238,
+        1.0
+      ],
+      "recall": 0.076923,
+      "recall_ci95": [
+        0.021355,
+        0.241416
+      ],
+      "f1": 0.142857,
+      "accuracy": 0.52,
+      "accuracy_ci95": [
+        0.385117,
+        0.652029
+      ]
+    }
+  },
+  "missed_collapses_sheet_A": {
+    "n_missed": 28,
+    "category_counts": {
+      "prompt_repetition": 18,
+      "garbled_or_nonsense": 1,
+      "other_collapsed": 9
+    },
+    "missed_categories_for_H103_H161": {
+      "H103": "other_collapsed",
+      "H161": "other_collapsed"
+    }
+  },
+  "missed_collapses_sheet_B": {
+    "n_missed": 24,
+    "category_counts": {
+      "prompt_repetition": 19,
+      "other_collapsed": 3,
+      "garbled_or_nonsense": 2
+    }
+  }
+}
